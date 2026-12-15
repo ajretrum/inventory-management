@@ -1,4 +1,9 @@
+import os
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel
@@ -123,6 +128,9 @@ class CreatePurchaseOrderRequest(BaseModel):
 # API endpoints
 @app.get("/")
 def root():
+    # On Railway, the home page is the Vue app (CLIENT_DIST is set further down).
+    if CLIENT_DIST.is_dir():
+        return FileResponse(CLIENT_DIST / "index.html")
     return {"message": "Factory Inventory Management System API", "version": "1.0.0"}
 
 @app.get("/api/inventory", response_model=List[InventoryItem])
@@ -304,6 +312,29 @@ def get_monthly_trends():
     result.sort(key=lambda x: x['month'])
     return result
 
+@app.get("/api/health")
+def health():
+    """Health check used by Railway before it switches to a new deploy"""
+    return {"status": "ok"}
+
+# In the Railway image the built Vue app sits in client/dist, and this server
+# serves it, so the app and its API share one web address. Locally the folder
+# doesn't exist and nothing changes: Vite serves the frontend on port 3000.
+CLIENT_DIST = Path(__file__).resolve().parent.parent / "client" / "dist"
+if CLIENT_DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=CLIENT_DIST / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str):
+        """Serve the Vue app; unknown paths get index.html so client-side routes work on refresh"""
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        file = (CLIENT_DIST / full_path).resolve()
+        if full_path and file.is_file() and file.is_relative_to(CLIENT_DIST):
+            return FileResponse(file)
+        return FileResponse(CLIENT_DIST / "index.html")
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8001)
+    # Railway sets PORT; locally the backend stays on 8001.
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8001)))
